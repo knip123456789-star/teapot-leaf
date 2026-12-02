@@ -119,8 +119,6 @@ for(const a of document.querySelectorAll('a.tm')){
       try{await navigator.clipboard.writeText(JSON.parse(document.getElementById(codeOf[a.dataset.file]).textContent));
         st.textContent='컴퓨터에서 연 페이지라 바로 설치는 안 돼요. 코드를 복사했어요 ✓ Tampermonkey → 새 스크립트 만들기에 붙여넣고 저장하세요';}
       catch(_){st.textContent='복사가 막혔어요. 한 번 더 눌러 주세요';}});
-  } else {
-    try{a.href='https://www.tampermonkey.net/script_installation.php#url='+encodeURIComponent(new URL(a.dataset.file,location.href).href);}catch(_){}
   }
 }
 if(local){const n=document.createElement('p');n.className='note warn';n.textContent='지금은 컴퓨터에 저장된 파일로 연 페이지예요. GitHub Pages 주소로 열면 버튼 한 번으로 설치돼요. 여기서는 설치 버튼이 코드 복사로 바뀌어요.';const b=document.querySelector('a.tm');b&&b.parentElement.after(n);}
