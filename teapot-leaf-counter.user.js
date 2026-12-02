@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         티팟 리프 계산기
 // @namespace    teapot-leaf-counter
-// @version      1.1.1
+// @version      1.2.0
 // @description  티팟 채팅방 하나에서 쓴 리프(채팅/리롤/삭제, 분기 복사분 포함)와 캐릭터별 전체 채팅 횟수를 계산합니다.
 // @match        https://teapotchat.com/*
 // @run-at       document-start
@@ -120,6 +120,11 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
   // ── 4. 계산 ─────────────────────────────────────────────────────
   // 이 방: 총 사용 = 채팅(선택된 답변) + 리롤(나머지 답변) + 삭제(지금은 없는 메시지)
   // 복사분: 분기로 복사돼 온 메시지가 원래 방에서 쓴 리프(선택 답변 + 분기 전까지의 리롤)
+  // 모델별 집계: { 모델명: { n: 생성 횟수, cost: 리프 } }
+  const modelName = (l, msgModel) => (l && (l.model || l.llm_model_used)) || (msgModel && msgModel.get(l.message_id)) || "알 수 없음";
+  function tally(map, name, cost) { const e = map[name] || (map[name] = { n: 0, cost: 0 }); e.n++; e.cost += cost || 0; }
+  function mergeModels(a, b) { const o = {}; for (const m of [a, b]) for (const k in m) { o[k] = o[k] || { n: 0, cost: 0 }; o[k].n += m[k].n; o[k].cost += m[k].cost; } return o; }
+
   function compute(chatId, createdMs, messages, allLogs) {
     const pts = (l) => num(l.charge_points) || 0;
     const sum = (arr) => arr.reduce((a, l) => a + pts(l), 0);
@@ -130,10 +135,12 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
     const hereByMsg = group(here, (l) => l.message_id);
     const byOrigMsg = group(allLogs, (l) => l.chat_id + "/" + l.message_id);
     const ids = new Set(messages.map((m) => m.id));
+    const msgModel = new Map(messages.map((m) => [m.id, (m.selected_response && m.selected_response.llm_model_used) || m.llm_model_used]));
 
-    const r = { total: 0, chat: 0, reroll: 0, deleted: 0, turns: 0, rerollCount: 0, deletedCount: 0,
+    const r = { models: {}, cModels: {}, total: 0, chat: 0, reroll: 0, deleted: 0, turns: 0, rerollCount: 0, deletedCount: 0,
       cChat: 0, cReroll: 0, cTurns: 0, cRerollCount: 0, cNoLog: 0 };
     for (const l of here) {
+      tally(r.models, modelName(l, msgModel), pts(l));
       r.total += pts(l);
       if (!ids.has(l.message_id)) { r.deleted += pts(l); r.deletedCount++; }
     }
@@ -154,6 +161,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
         const orig = (byOrigMsg.get(selLog.chat_id + "/" + selLog.message_id) || [])
           .filter((l) => !createdMs || toMs(l.created_at) <= createdMs);
         r.cTurns++; r.cChat += selCost; r.cReroll += Math.max(0, sum(orig) - selCost); r.cRerollCount += Math.max(0, orig.length - 1);
+        for (const l of orig) tally(r.cModels, modelName(l, msgModel), pts(l));
       } else if (hl.length) {
         // 사용 내역 번호가 없는 옛 기록: 금액으로 나눔
         const c = Math.min(selCost, hsum);
@@ -161,6 +169,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
       } else if (selCost > 0) {
         // 이 방 기록도, 원래 방 기록도 못 찾은 복사 메시지 (기록 시작 전)
         r.cTurns++; r.cChat += selCost; r.cNoLog++;
+        tally(r.cModels, (sr.llm_model_used || m.llm_model_used || "알 수 없음"), selCost);
       }
     }
     return r;
@@ -196,12 +205,16 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
     const roomIds = new Set(chats.map((c) => c.id));
 
     let turns = 0, done = 0;
+    const msgModel = new Map();
     const queue = chats.slice();
     const worker = async () => {
       while (queue.length) {
         const chat = queue.shift();
         const msgs = await fetchMessages(chat.id, () => {});
-        for (const m of msgs) if (isOwn(m, chat, byLogId)) turns++;
+        for (const m of msgs) {
+          if (isOwn(m, chat, byLogId)) turns++;
+          msgModel.set(m.id, (m.selected_response && m.selected_response.llm_model_used) || m.llm_model_used);
+        }
         onStatus(`방별 채팅 세는 중… (${++done}/${chats.length})`);
       }
     };
@@ -210,7 +223,10 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
     // 생성 횟수·리프: 지금 있는 방의 기록 + 삭제한 방 중 캐릭터가 기록된 것
     const charLogs = logs.filter((l) => l.chat_id && (roomIds.has(l.chat_id) || l.oc_id === ocId));
     const deletedRooms = new Set(charLogs.filter((l) => !roomIds.has(l.chat_id)).map((l) => l.chat_id));
+    const models = {};
+    for (const l of charLogs) tally(models, modelName(l, msgModel), num(l.charge_points) || 0);
     return {
+      models,
       name: chats[0] && chats[0].oc_name,
       rooms: chats.length,
       turns,
@@ -250,6 +266,9 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
         .charbox{margin-top:14px;padding-top:12px;border-top:1px dashed #d1d5db}
         .charbox:empty{display:none}
         .cst{color:#888}
+        .mhead{font-size:12px;font-weight:700;color:#888;margin-top:8px}
+        .mrow span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:8px}
+        .mrow b{white-space:nowrap;font-weight:600}
         .row span small{color:#888}
         .muted{color:#888;font-size:12px;margin-top:8px;line-height:1.5}
         .err{color:#dc2626}
@@ -302,21 +321,33 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
     } finally { running = false; }
   }
 
+  function modelsHtml(models, unit) {
+    const list = Object.entries(models || {}).sort((a, b) => b[1].n - a[1].n || b[1].cost - a[1].cost);
+    if (!list.length) return "";
+    const top = list.slice(0, 5);
+    return `<div class="mhead">많이 쓴 모델</div>` + top.map(([name, v], i) =>
+      `<div class="row mrow"><span>${i + 1}. ${esc(name)}</span><b>${fmt(v.n)}회 <small>· ${fmt(v.cost)}${unit}</small></b></div>`).join("")
+      + (list.length > 5 ? `<div class="muted">외 ${list.length - 5}개 모델</div>` : "");
+  }
+  const modelsText = (models, unit) => Object.entries(models || {}).sort((a, b) => b[1].n - a[1].n).slice(0, 5)
+    .map(([name, v], i) => `${i + 1}. ${name} ${fmt(v.n)}회 (${fmt(v.cost)}${unit})`).join("\n");
+
   function block(title, v) {
     return `
       <div class="sec">${title}</div>
       <div class="total"><span>총 사용 리프</span><b>${fmt(v.total)}</b></div>
       <div class="row"><span>채팅에 쓰인 리프 <small>(${v.turns}턴)</small></span><b>${fmt(v.chat)}</b></div>
       <div class="row"><span>리롤로 날린 리프 <small>(${v.rerollCount}회)</small></span><b>${fmt(v.reroll)}</b></div>
-      <div class="row"><span>삭제로 버린 리프 <small>(${v.deletedCount}회)</small></span><b>${fmt(v.deleted)}</b></div>`;
+      <div class="row"><span>삭제로 버린 리프 <small>(${v.deletedCount}회)</small></span><b>${fmt(v.deleted)}</b></div>
+      ${modelsHtml(v.models, "리프")}`;
   }
-  const asText = (title, v) => `[${title}]\n총 사용 리프: ${fmt(v.total)}\n채팅에 쓰인 리프: ${fmt(v.chat)}\n리롤로 날린 리프: ${fmt(v.reroll)}\n삭제로 버린 리프: ${fmt(v.deleted)}`;
+  const asText = (title, v) => `[${title}]\n총 사용 리프: ${fmt(v.total)}\n채팅에 쓰인 리프: ${fmt(v.chat)}\n리롤로 날린 리프: ${fmt(v.reroll)}\n삭제로 버린 리프: ${fmt(v.deleted)}` + (v.models && Object.keys(v.models).length ? "\n많이 쓴 모델:\n" + modelsText(v.models, "리프") : "");
 
   function render(r, logsIncomplete, oldestMs) {
-    const own = { total: r.total, chat: r.chat, reroll: r.reroll, deleted: r.deleted, turns: r.turns, rerollCount: r.rerollCount, deletedCount: r.deletedCount };
+    const own = { models: r.models, total: r.total, chat: r.chat, reroll: r.reroll, deleted: r.deleted, turns: r.turns, rerollCount: r.rerollCount, deletedCount: r.deletedCount };
     const hasCopies = r.cTurns > 0;
     const withCopies = {
-      total: r.total + r.cChat + r.cReroll, chat: r.chat + r.cChat, reroll: r.reroll + r.cReroll, deleted: r.deleted,
+      models: mergeModels(r.models, r.cModels), total: r.total + r.cChat + r.cReroll, chat: r.chat + r.cChat, reroll: r.reroll + r.cReroll, deleted: r.deleted,
       turns: r.turns + r.cTurns, rerollCount: r.rerollCount + r.cRerollCount, deletedCount: r.deletedCount,
     };
     lastText = "티팟 리프 사용량\n" + (hasCopies ? asText("이 방만", own) + "\n\n" + asText("복사된 메시지 포함", withCopies) : asText("이 방", own));
@@ -337,7 +368,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
     };
   }
 
-  const charText = (c) => `[${c.name || "이 캐릭터"} 전체 ${c.rooms}개 방]\n채팅 횟수: ${fmt(c.turns)}\n리롤·삭제 포함 생성: ${fmt(c.gens)}\n쓴 리프: ${fmt(c.leaf)}`;
+  const charText = (c) => `[${c.name || "이 캐릭터"} 전체 ${c.rooms}개 방]\n채팅 횟수: ${fmt(c.turns)}\n리롤·삭제 포함 생성: ${fmt(c.gens)}\n쓴 리프: ${fmt(c.leaf)}` + (Object.keys(c.models || {}).length ? "\n많이 쓴 모델:\n" + modelsText(c.models, "리프") : "");
   let charRunning = false;
   function renderChar() {
     const box = body.querySelector(".charbox");
@@ -355,6 +386,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
       <div class="total"><span>채팅 횟수 <small>(${c.rooms}개 방)</small></span><b>${fmt(c.turns)}</b></div>
       <div class="row"><span>리롤·삭제 포함 생성</span><b>${fmt(c.gens)}</b></div>
       <div class="row"><span>쓴 리프</span><b>${fmt(c.leaf)}</b></div>
+      ${modelsHtml(c.models, "리프")}
       <div class="muted">채팅 횟수는 지금 남아 있는 턴만 세고, 분기로 복사돼 온 메시지는 빼요. 생성 횟수와 리프는 리프 사용 내역 기준이라 삭제한 메시지·리롤까지 들어가요${c.deletedRooms ? ` (삭제한 방 ${c.deletedRooms}개 포함)` : ""}.</div>
       <div class="actions"><button class="cg">다시 세기</button></div>`;
     box.querySelector(".cg").onclick = runChar;

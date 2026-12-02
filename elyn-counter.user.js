@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         엘린 채팅 계산기
 // @namespace    elyn-chat-counter
-// @version      1.0.3
+// @version      1.1.0
 // @description  엘린 채팅방의 채팅 횟수·오브(분기 복사분 제외/포함)과 캐릭터별 전체 채팅 횟수를 계산합니다.
 // @match        https://elyn.ai/*
 // @run-at       document-idle
@@ -54,6 +54,9 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
   const num = (v) => (typeof v === "number" && !Number.isNaN(v) ? v : 0);
   const toMs = (t) => Date.parse(t);
   const costOf = (c) => (c.refund ? 0 : num(c.usage_data && c.usage_data.credit_cost));
+  const modelOf = (c) => { const u = c.usage_data || {}; return u.model_name || u.model_slug || u.model_id || "알 수 없음"; };
+  function tally(map, name, cost) { const e = map[name] || (map[name] = { n: 0, cost: 0 }); e.n++; e.cost += cost || 0; }
+  function mergeModels(a, b) { const o = {}; for (const m of [a, b]) for (const k in m) { o[k] = o[k] || { n: 0, cost: 0 }; o[k].n += m[k].n; o[k].cost += m[k].cost; } return o; }
   const isCopied = (c, room) => toMs(c.created_at) - toMs(room.createdAt) <= COPY_GAP_MS;
 
   async function getRoom(id) {
@@ -77,12 +80,13 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
 
   // ── 계산 ────────────────────────────────────────────────────────
   function summarize(chats, room) {
-    const r = { turns: 0, credit: 0, rerolls: 0, rerollEst: 0, refunds: 0,
+    const r = { models: {}, cModels: {}, turns: 0, credit: 0, rerolls: 0, rerollEst: 0, refunds: 0,
       cTurns: 0, cCredit: 0, cRerolls: 0, cRerollEst: 0 };
     for (const c of chats) {
       const copied = isCopied(c, room);
       const cost = costOf(c), rr = num(c.reroll_count);
       if (c.refund) r.refunds++;
+      tally(copied ? r.cModels : r.models, modelOf(c), cost);
       if (copied) { r.cTurns++; r.cCredit += cost; r.cRerolls += rr; r.cRerollEst += rr * cost; }
       else { r.turns++; r.credit += cost; r.rerolls += rr; r.rerollEst += rr * cost; }
     }
@@ -91,7 +95,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
 
   // 복사분은 항상 맨 앞(낮은 depth)에 몰려 있으니, 최신부터 거슬러 올라가다 복사분을 만나면 멈춤
   async function countOwn(room) {
-    const out = { turns: 0, credit: 0, rerolls: 0 };
+    const out = { turns: 0, credit: 0, rerolls: 0, models: {} };
     let before = null, size = 10;
     for (let i = 0; i < 200; i++) {
       const q = { num_latest_depth: size };
@@ -102,6 +106,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
       for (const c of chats) {
         if (isCopied(c, room)) return out;
         out.turns++; out.credit += costOf(c); out.rerolls += num(c.reroll_count);
+        tally(out.models, modelOf(c), costOf(c));
       }
       before = chats[chats.length - 1].depth;
       if (before <= 0) break;
@@ -113,7 +118,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
   async function computeCharacter(charId, onStatus) {
     const rooms = (await getAllRooms((n, t) => onStatus(`방 목록 불러오는 중… (${n}${t ? "/" + t : ""})`)))
       .filter((r) => r.characterId === charId && !r.isDeleted);
-    const tot = { rooms: rooms.length, turns: 0, credit: 0, rerolls: 0 };
+    const tot = { rooms: rooms.length, turns: 0, credit: 0, rerolls: 0, models: {} };
     let done = 0;
     const q = rooms.slice();
     const worker = async () => {
@@ -121,6 +126,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
         const room = q.shift();
         const o = await countOwn(room);
         tot.turns += o.turns; tot.credit += o.credit; tot.rerolls += o.rerolls;
+        tot.models = mergeModels(tot.models, o.models);
         onStatus(`방별 채팅 세는 중… (${++done}/${rooms.length})`);
       }
     };
@@ -157,6 +163,9 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
         .gap{height:12px}
         .muted{color:#a99fd0;font-size:12px;margin-top:8px;line-height:1.5}
         .err{color:#fca5a5}
+        .mhead{font-size:12px;font-weight:700;color:#a99fd0;margin-top:8px}
+        .mrow span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:8px}
+        .mrow b{white-space:nowrap;font-weight:600}
         .box{margin-top:14px;padding-top:12px;border-top:1px dashed #3b3358}
         .actions{display:flex;gap:6px;margin-top:10px}
         .actions button{flex:1;padding:6px;border:1px solid #4c4370;border-radius:8px;background:#2a2440;color:inherit;cursor:pointer;font:inherit}
@@ -196,19 +205,30 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
     } finally { running = false; }
   }
 
+  function modelsHtml(models) {
+    const list = Object.entries(models || {}).sort((a, b) => b[1].n - a[1].n || b[1].cost - a[1].cost);
+    if (!list.length) return "";
+    return `<div class="mhead">많이 쓴 모델</div>` + list.slice(0, 5).map(([name, v], i) =>
+      `<div class="row mrow"><span>${i + 1}. ${esc(name)}</span><b>${fmt(v.n)}회 <small>· ${fmt(v.cost)}오브</small></b></div>`).join("")
+      + (list.length > 5 ? `<div class="muted">외 ${list.length - 5}개 모델</div>` : "");
+  }
+  const modelsText = (models) => Object.entries(models || {}).sort((a, b) => b[1].n - a[1].n).slice(0, 5)
+    .map(([name, v], i) => `${i + 1}. ${name} ${fmt(v.n)}회 (${fmt(v.cost)}오브)`).join(" / ");
+
   function block(title, v) {
     return `
       ${title ? `<div class="sec">${title}</div>` : ""}
       <div class="total"><span>채팅 횟수</span><b>${fmt(v.turns)}</b></div>
       <div class="row"><span>쓴 오브</span><b>${fmt(v.credit)}</b></div>
-      <div class="row"><span>리롤 <small>(${fmt(v.rerolls)}회)</small></span><b>≈ ${fmt(v.rerollEst)}</b></div>`;
+      <div class="row"><span>리롤 <small>(${fmt(v.rerolls)}회)</small></span><b>≈ ${fmt(v.rerollEst)}</b></div>
+      ${modelsHtml(v.models)}`;
   }
 
   function render(r) {
     const hasCopies = r.cTurns > 0;
-    const own = { turns: r.turns, credit: r.credit, rerolls: r.rerolls, rerollEst: r.rerollEst };
-    const all = { turns: r.turns + r.cTurns, credit: r.credit + r.cCredit, rerolls: r.rerolls + r.cRerolls, rerollEst: r.rerollEst + r.cRerollEst };
-    const line = (t, v) => `[${t}] 채팅 ${fmt(v.turns)}회 · 오브 ${fmt(v.credit)} · 리롤 ${fmt(v.rerolls)}회(약 ${fmt(v.rerollEst)})`;
+    const own = { models: r.models, turns: r.turns, credit: r.credit, rerolls: r.rerolls, rerollEst: r.rerollEst };
+    const all = { models: mergeModels(r.models, r.cModels), turns: r.turns + r.cTurns, credit: r.credit + r.cCredit, rerolls: r.rerolls + r.cRerolls, rerollEst: r.rerollEst + r.cRerollEst };
+    const line = (t, v) => `[${t}] 채팅 ${fmt(v.turns)}회 · 오브 ${fmt(v.credit)} · 리롤 ${fmt(v.rerolls)}회(약 ${fmt(v.rerollEst)})` + (Object.keys(v.models).length ? `\n  많이 쓴 모델: ${modelsText(v.models)}` : "");
     lastText = "엘린 채팅 계산\n" + (hasCopies ? line("이 방만", own) + "\n" + line("복사분 포함", all) : line("이 방", own));
     const notes = [];
     if (hasCopies) notes.push(`분기·복사로 옮겨 온 채팅 ${fmt(r.cTurns)}개가 있어요.`);
@@ -228,7 +248,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
   }
 
   const charName = () => (curRoom && curRoom.character && curRoom.character.name) || "이 캐릭터";
-  const charText = (c) => `[${charName()} 모든 방 ${c.rooms}개] 채팅 ${fmt(c.turns)}회 · 오브 ${fmt(c.credit)} · 리롤 ${fmt(c.rerolls)}회`;
+  const charText = (c) => `[${charName()} 모든 방 ${c.rooms}개] 채팅 ${fmt(c.turns)}회 · 오브 ${fmt(c.credit)} · 리롤 ${fmt(c.rerolls)}회` + (Object.keys(c.models || {}).length ? `\n  많이 쓴 모델: ${modelsText(c.models)}` : "");
 
   function renderChar(status) {
     const box = body.querySelector(".box");
@@ -244,6 +264,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
         <div class="total"><span>채팅 횟수 <small>(${fmt(c.rooms)}개 방)</small></span><b>${fmt(c.turns)}</b></div>
         <div class="row"><span>쓴 오브</span><b>${fmt(c.credit)}</b></div>
         <div class="row"><span>리롤</span><b>${fmt(c.rerolls)}회</b></div>
+        ${modelsHtml(c.models)}
         <div class="muted">분기·복사로 옮겨 온 채팅은 빼고, 각 방에서 직접 나눈 채팅만 셌어요. 지금 남아 있는 채팅 기준이에요.</div>
         <div class="actions"><button class="cg">다시 세기</button></div>`;
     }

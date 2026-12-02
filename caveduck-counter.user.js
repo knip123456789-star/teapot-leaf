@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         케이브덕 채팅 계산기
 // @namespace    caveduck-chat-counter
-// @version      1.0.0
+// @version      1.1.0
 // @description  케이브덕 채팅방의 채팅 횟수·날개·깃털(분기 복사분 제외/포함)과 캐릭터별 전체 채팅 횟수를 계산합니다.
 // @match        https://caveduck.io/*
 // @run-at       document-idle
@@ -126,14 +126,19 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
   }
 
   // ── 계산 ────────────────────────────────────────────────────────
-  const blank = () => ({ turns: 0, rerolls: 0, wing: 0, feather: 0, rWing: 0, rFeather: 0 });
+  const blank = () => ({ turns: 0, rerolls: 0, wing: 0, feather: 0, rWing: 0, rFeather: 0, models: {} });
+  const modelOf = (c) => (c.content && c.content.data && c.content.data.model) || "알 수 없음";
   function addChat(acc, c, wingIdx, featherIdx) {
     acc.turns++;
     acc.rerolls += Math.max(0, (Number(c.num_content) || 1) - 1);
     const sel = String(c.selected_chat_content_id);
+    const name = modelOf(c);
+    const m = acc.models[name] || (acc.models[name] = { n: 0, wing: 0, feather: 0 });
+    m.n++;
     for (const [idx, key, rkey] of [[wingIdx, "wing", "rWing"], [featherIdx, "feather", "rFeather"]]) {
       for (const l of idx.get(String(c.id)) || []) {
         if (l.contentId === sel) acc[key] += l.amount; else acc[rkey] += l.amount;
+        m[key] += l.amount;
       }
     }
   }
@@ -203,6 +208,9 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
         .gap{height:12px}
         .muted{color:#888;font-size:12px;margin-top:8px;line-height:1.5}
         .err{color:#dc2626}
+        .mhead{font-size:12px;font-weight:700;color:#888;margin-top:8px}
+        .mrow span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:8px}
+        .mrow b{white-space:nowrap;font-weight:600}
         .box{margin-top:14px;padding-top:12px;border-top:1px dashed #d1d5db}
         .actions{display:flex;gap:6px;margin-top:10px}
         .actions button{flex:1;padding:6px;border:1px solid #d1d5db;border-radius:8px;background:#f9fafb;color:inherit;cursor:pointer;font:inherit}
@@ -230,10 +238,21 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
       <div class="total"><span>채팅 횟수</span><b>${fmt(v.turns)}</b></div>
       <div class="row"><span>채팅에 쓴 날개 🪽</span><b>${fmt(v.wing)}</b></div>
       <div class="row"><span>채팅에 쓴 깃털 🪶</span><b>${fmt(v.feather)}</b></div>
-      <div class="row"><span>리롤 <small>(${fmt(v.rerolls)}회)</small></span><b>🪽${fmt(v.rWing)} · 🪶${fmt(v.rFeather)}</b></div>`;
+      <div class="row"><span>리롤 <small>(${fmt(v.rerolls)}회)</small></span><b>🪽${fmt(v.rWing)} · 🪶${fmt(v.rFeather)}</b></div>
+      ${modelsHtml(v.models)}`;
   }
-  const line = (t, v) => `[${t}] 채팅 ${fmt(v.turns)}회 · 날개 ${fmt(v.wing)} · 깃털 ${fmt(v.feather)} · 리롤 ${fmt(v.rerolls)}회(날개 ${fmt(v.rWing)} · 깃털 ${fmt(v.rFeather)})`;
-  const sum = (a, b) => { const o = {}; for (const k of Object.keys(a)) o[k] = a[k] + (b[k] || 0); return o; };
+  const line = (t, v) => `[${t}] 채팅 ${fmt(v.turns)}회 · 날개 ${fmt(v.wing)} · 깃털 ${fmt(v.feather)} · 리롤 ${fmt(v.rerolls)}회(날개 ${fmt(v.rWing)} · 깃털 ${fmt(v.rFeather)})` + (Object.keys(v.models || {}).length ? `\n  많이 쓴 모델: ${modelsText(v.models)}` : "");
+  function mergeModels(a, b) { const o = {}; for (const src of [a, b]) for (const k in src) { o[k] = o[k] || { n: 0, wing: 0, feather: 0 }; o[k].n += src[k].n; o[k].wing += src[k].wing; o[k].feather += src[k].feather; } return o; }
+  const sum = (a, b) => { const o = {}; for (const k of Object.keys(a)) o[k] = k === "models" ? mergeModels(a.models, b.models) : a[k] + (b[k] || 0); return o; };
+  function modelsHtml(models) {
+    const list = Object.entries(models || {}).sort((a, b) => b[1].n - a[1].n);
+    if (!list.length) return "";
+    return `<div class="mhead">많이 쓴 모델</div>` + list.slice(0, 5).map(([name, v], i) =>
+      `<div class="row mrow"><span>${i + 1}. ${esc(name)}</span><b>${fmt(v.n)}회 <small>· 🪽${fmt(v.wing)} · 🪶${fmt(v.feather)}</small></b></div>`).join("")
+      + (list.length > 5 ? `<div class="muted">외 ${list.length - 5}개 모델</div>` : "");
+  }
+  const modelsText = (models) => Object.entries(models || {}).sort((a, b) => b[1].n - a[1].n).slice(0, 5)
+    .map(([name, v], i) => `${i + 1}. ${name} ${fmt(v.n)}회 (날개 ${fmt(v.wing)} · 깃털 ${fmt(v.feather)})`).join(" / ");
 
   let running = false, curRoom = null, curChar = null, charResult = null, charRunning = false, lastText = "";
   async function run() {
@@ -286,6 +305,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
         <div class="row"><span>채팅에 쓴 날개 🪽</span><b>${fmt(c.wing)}</b></div>
         <div class="row"><span>채팅에 쓴 깃털 🪶</span><b>${fmt(c.feather)}</b></div>
         <div class="row"><span>리롤 <small>(${fmt(c.rerolls)}회)</small></span><b>🪽${fmt(c.rWing)} · 🪶${fmt(c.rFeather)}</b></div>
+        ${modelsHtml(c.models)}
         <div class="muted">분기로 옮겨 온 채팅은 빼고, 각 방에서 직접 나눈 채팅만 셌어요. 지금 남아 있는 채팅 기준이에요.</div>
         <div class="actions"><button class="cg">다시 세기</button></div>`;
     }
