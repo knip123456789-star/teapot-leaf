@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         엘린 채팅 계산기
 // @namespace    elyn-chat-counter
-// @version      1.0.2
+// @version      1.0.3
 // @description  엘린 채팅방의 채팅 횟수·오브(분기 복사분 제외/포함)과 캐릭터별 전체 채팅 횟수를 계산합니다.
 // @match        https://elyn.ai/*
 // @run-at       document-idle
@@ -212,7 +212,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
     lastText = "엘린 채팅 계산\n" + (hasCopies ? line("이 방만", own) + "\n" + line("복사분 포함", all) : line("이 방", own));
     const notes = [];
     if (hasCopies) notes.push(`분기·복사로 옮겨 온 채팅 ${fmt(r.cTurns)}개가 있어요.`);
-    notes.push("리롤 오브은 기록이 남지 않아 \"리롤 횟수 × 그 턴 오브\"으로 어림한 값이에요. 삭제한 채팅은 기록이 남지 않아 셀 수 없어요.");
+    notes.push("리롤 오브는 기록이 남지 않아 \"리롤 횟수 × 그 턴 오브\"으로 어림한 값이에요. 삭제한 채팅은 기록이 남지 않아 셀 수 없어요.");
     if (r.refunds) notes.push(`환불된 채팅 ${r.refunds}개는 오브에서 뺐어요.`);
     body.innerHTML = `
       ${hasCopies ? block("이 방만 (분기 이후)", own) + `<div class="gap"></div>` + block("복사된 채팅 포함", all) : block("", own)}
