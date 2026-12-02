@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         엘린 채팅 계산기
 // @namespace    elyn-chat-counter
-// @version      1.0.1
-// @description  엘린 채팅방의 채팅 횟수·크레딧(분기 복사분 제외/포함)과 캐릭터별 전체 채팅 횟수를 계산합니다.
+// @version      1.0.2
+// @description  엘린 채팅방의 채팅 횟수·오브(분기 복사분 제외/포함)과 캐릭터별 전체 채팅 횟수를 계산합니다.
 // @match        https://elyn.ai/*
 // @run-at       document-idle
 // @grant        none
@@ -200,7 +200,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
     return `
       ${title ? `<div class="sec">${title}</div>` : ""}
       <div class="total"><span>채팅 횟수</span><b>${fmt(v.turns)}</b></div>
-      <div class="row"><span>쓴 크레딧</span><b>${fmt(v.credit)}</b></div>
+      <div class="row"><span>쓴 오브</span><b>${fmt(v.credit)}</b></div>
       <div class="row"><span>리롤 <small>(${fmt(v.rerolls)}회)</small></span><b>≈ ${fmt(v.rerollEst)}</b></div>`;
   }
 
@@ -208,12 +208,12 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
     const hasCopies = r.cTurns > 0;
     const own = { turns: r.turns, credit: r.credit, rerolls: r.rerolls, rerollEst: r.rerollEst };
     const all = { turns: r.turns + r.cTurns, credit: r.credit + r.cCredit, rerolls: r.rerolls + r.cRerolls, rerollEst: r.rerollEst + r.cRerollEst };
-    const line = (t, v) => `[${t}] 채팅 ${fmt(v.turns)}회 · 크레딧 ${fmt(v.credit)} · 리롤 ${fmt(v.rerolls)}회(약 ${fmt(v.rerollEst)})`;
+    const line = (t, v) => `[${t}] 채팅 ${fmt(v.turns)}회 · 오브 ${fmt(v.credit)} · 리롤 ${fmt(v.rerolls)}회(약 ${fmt(v.rerollEst)})`;
     lastText = "엘린 채팅 계산\n" + (hasCopies ? line("이 방만", own) + "\n" + line("복사분 포함", all) : line("이 방", own));
     const notes = [];
     if (hasCopies) notes.push(`분기·복사로 옮겨 온 채팅 ${fmt(r.cTurns)}개가 있어요.`);
-    notes.push("리롤 크레딧은 기록이 남지 않아 \"리롤 횟수 × 그 턴 크레딧\"으로 어림한 값이에요. 삭제한 채팅은 기록이 남지 않아 셀 수 없어요.");
-    if (r.refunds) notes.push(`환불된 채팅 ${r.refunds}개는 크레딧에서 뺐어요.`);
+    notes.push("리롤 오브은 기록이 남지 않아 \"리롤 횟수 × 그 턴 오브\"으로 어림한 값이에요. 삭제한 채팅은 기록이 남지 않아 셀 수 없어요.");
+    if (r.refunds) notes.push(`환불된 채팅 ${r.refunds}개는 오브에서 뺐어요.`);
     body.innerHTML = `
       ${hasCopies ? block("이 방만 (분기 이후)", own) + `<div class="gap"></div>` + block("복사된 채팅 포함", all) : block("", own)}
       ${notes.map((n) => `<div class="muted">${esc(n)}</div>`).join("")}
@@ -228,7 +228,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
   }
 
   const charName = () => (curRoom && curRoom.character && curRoom.character.name) || "이 캐릭터";
-  const charText = (c) => `[${charName()} 모든 방 ${c.rooms}개] 채팅 ${fmt(c.turns)}회 · 크레딧 ${fmt(c.credit)} · 리롤 ${fmt(c.rerolls)}회`;
+  const charText = (c) => `[${charName()} 모든 방 ${c.rooms}개] 채팅 ${fmt(c.turns)}회 · 오브 ${fmt(c.credit)} · 리롤 ${fmt(c.rerolls)}회`;
 
   function renderChar(status) {
     const box = body.querySelector(".box");
@@ -242,7 +242,7 @@ if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.
       const c = charResult;
       box.innerHTML = title + `
         <div class="total"><span>채팅 횟수 <small>(${fmt(c.rooms)}개 방)</small></span><b>${fmt(c.turns)}</b></div>
-        <div class="row"><span>쓴 크레딧</span><b>${fmt(c.credit)}</b></div>
+        <div class="row"><span>쓴 오브</span><b>${fmt(c.credit)}</b></div>
         <div class="row"><span>리롤</span><b>${fmt(c.rerolls)}회</b></div>
         <div class="muted">분기·복사로 옮겨 온 채팅은 빼고, 각 방에서 직접 나눈 채팅만 셌어요. 지금 남아 있는 채팅 기준이에요.</div>
         <div class="actions"><button class="cg">다시 세기</button></div>`;
