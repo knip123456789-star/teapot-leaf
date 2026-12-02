@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         티팟 리프 계산기
 // @namespace    teapot-leaf-counter
-// @version      1.0.0
-// @description  티팟 채팅방 하나에서 쓴 리프(채팅/리롤/삭제, 분기 복사분 포함)를 계산합니다.
+// @version      1.1.0
+// @description  티팟 채팅방 하나에서 쓴 리프(채팅/리롤/삭제, 분기 복사분 포함)와 캐릭터별 전체 채팅 횟수를 계산합니다.
 // @match        https://teapotchat.com/*
 // @run-at       document-start
 // @grant        none
@@ -153,7 +153,62 @@
     return r;
   }
 
+  // ── 4-2. 캐릭터 전체 집계 ───────────────────────────────────────
+  async function fetchAllChats(onProgress) {
+    const chats = [];
+    let cursor = null;
+    for (let page = 0; page < 500; page++) {
+      const d = await api("/v1/chat/chats", cursor ? { limit: 100, cursor } : { limit: 100 });
+      chats.push(...(d.chats || []));
+      onProgress(chats.length);
+      cursor = d.next_cursor;
+      if (!cursor || !(d.chats || []).length) break;
+    }
+    return chats;
+  }
+
+  // 이 방에서 직접 나눈 메시지인지: 리프 기록이 있으면 기록의 방으로, 없으면 시각으로 판별
+  // (분기로 복사된 메시지는 원래 시각을 그대로 갖고 있어서 방이 생긴 시각보다 이름)
+  function isOwn(m, chat, byLogId) {
+    const l = m.selected_response && m.selected_response.log_id ? byLogId.get(m.selected_response.log_id) : null;
+    if (l) return l.chat_id === chat.id;
+    const cm = toMs(chat.time_created), mm = toMs(m.time_created);
+    return Number.isNaN(cm) || Number.isNaN(mm) || mm >= cm - 2000;
+  }
+
+  async function computeCharacter(ocId, onStatus) {
+    const chats = (await fetchAllChats((n) => onStatus(`방 목록 불러오는 중… (${n}개)`))).filter((c) => c.oc_id === ocId);
+    const { logs } = await fetchLogs(0, (n) => onStatus(`리프 사용 내역 확인 중… (${n}건)`));
+    const byLogId = new Map(logs.filter((l) => l.log_id).map((l) => [l.log_id, l]));
+    const roomIds = new Set(chats.map((c) => c.id));
+
+    let turns = 0, done = 0;
+    const queue = chats.slice();
+    const worker = async () => {
+      while (queue.length) {
+        const chat = queue.shift();
+        const msgs = await fetchMessages(chat.id, () => {});
+        for (const m of msgs) if (isOwn(m, chat, byLogId)) turns++;
+        onStatus(`방별 채팅 세는 중… (${++done}/${chats.length})`);
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+
+    // 생성 횟수·리프: 지금 있는 방의 기록 + 삭제한 방 중 캐릭터가 기록된 것
+    const charLogs = logs.filter((l) => l.chat_id && (roomIds.has(l.chat_id) || l.oc_id === ocId));
+    const deletedRooms = new Set(charLogs.filter((l) => !roomIds.has(l.chat_id)).map((l) => l.chat_id));
+    return {
+      name: chats[0] && chats[0].oc_name,
+      rooms: chats.length,
+      turns,
+      gens: charLogs.length,
+      leaf: charLogs.reduce((a, l) => a + (num(l.charge_points) || 0), 0),
+      deletedRooms: deletedRooms.size,
+    };
+  }
+
   // ── 5. 화면 ─────────────────────────────────────────────────────
+  const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmt = (n) => (Math.round(n * 100) / 100).toLocaleString("ko-KR");
   const chatIdFromUrl = () => { const m = location.pathname.match(/^\/chat\/([^\/?#]+)/); return m && m[1] !== "new" ? decodeURIComponent(m[1]) : null; };
 
@@ -179,6 +234,9 @@
         .sec{font-size:12px;font-weight:700;color:#16a34a}
         .sec:empty{display:none}
         .gap{height:12px}
+        .charbox{margin-top:14px;padding-top:12px;border-top:1px dashed #d1d5db}
+        .charbox:empty{display:none}
+        .cst{color:#888}
         .row span small{color:#888}
         .muted{color:#888;font-size:12px;margin-top:8px;line-height:1.5}
         .err{color:#dc2626}
@@ -198,7 +256,7 @@
     document.documentElement.appendChild(host);
   }
 
-  let running = false, lastText = "";
+  let running = false, lastText = "", currentOc = null, currentOcName = "", charResult = null;
   async function run() {
     const chatId = chatIdFromUrl();
     if (!chatId) { body.innerHTML = `<div class="err">채팅방 안에서 눌러 주세요.</div>`; return; }
@@ -208,6 +266,9 @@
     try {
       const chat = await api(`/v1/chat/chats/${encodeURIComponent(chatId)}`).catch(() => null);
       const createdMs = chat ? toMs(chat.time_created || chat.created_at) : NaN;
+      if (chat && chat.oc_id !== currentOc) charResult = null;
+      currentOc = chat ? chat.oc_id : null;
+      currentOcName = (chat && chat.oc_name) || "";
       const msgs = await fetchMessages(chatId, (n) => (body.textContent = `메시지 불러오는 중… (${n}개)`));
       // 복사된 메시지는 원래 시각을 갖고 있으니, 가장 오래된 메시지 시각까지 내역을 훑음
       const times = msgs.map((m) => toMs(m.time_created)).filter((t) => !Number.isNaN(t));
@@ -254,11 +315,51 @@
     body.innerHTML = `
       ${hasCopies ? block("이 방만", own) + `<div class="gap"></div>` + block("복사된 메시지 포함", withCopies) : block("", own)}
       ${notes.map((n) => `<div class="muted">${n}</div>`).join("")}
-      <div class="actions"><button class="re">다시 계산</button><button class="cp">복사</button></div>`;
+      <div class="actions"><button class="re">다시 계산</button><button class="cp">복사</button></div>
+      <div class="charbox"></div>`;
+    renderChar();
     body.querySelector(".re").onclick = run;
     body.querySelector(".cp").onclick = async (ev) => {
-      try { await navigator.clipboard.writeText(lastText); ev.target.textContent = "복사됨"; } catch (_) { ev.target.textContent = "복사 실패"; }
+      try { await navigator.clipboard.writeText(lastText + (charResult ? "\n\n" + charText(charResult) : "")); ev.target.textContent = "복사됨"; } catch (_) { ev.target.textContent = "복사 실패"; }
     };
+  }
+
+  const charText = (c) => `[${c.name || "이 캐릭터"} 전체 ${c.rooms}개 방]\n채팅 횟수: ${fmt(c.turns)}\n리롤·삭제 포함 생성: ${fmt(c.gens)}\n쓴 리프: ${fmt(c.leaf)}`;
+  let charRunning = false;
+  function renderChar() {
+    const box = body.querySelector(".charbox");
+    if (!box || !currentOc) return;
+    const title = `<div class="sec">${esc(currentOcName || "이 캐릭터")} · 모든 방 합계</div>`;
+    if (charRunning) { box.innerHTML = title + `<div class="cst">계산 중…</div>`; return; }
+    if (!charResult) {
+      box.innerHTML = title + `<div class="actions"><button class="cg">이 캐릭터 전체 세기</button></div>
+        <div class="muted">방이 많으면 30초쯤 걸릴 수 있어요.</div>`;
+      box.querySelector(".cg").onclick = runChar;
+      return;
+    }
+    const c = charResult;
+    box.innerHTML = title + `
+      <div class="total"><span>채팅 횟수 <small>(${c.rooms}개 방)</small></span><b>${fmt(c.turns)}</b></div>
+      <div class="row"><span>리롤·삭제 포함 생성</span><b>${fmt(c.gens)}</b></div>
+      <div class="row"><span>쓴 리프</span><b>${fmt(c.leaf)}</b></div>
+      <div class="muted">채팅 횟수는 지금 남아 있는 턴만 세고, 분기로 복사돼 온 메시지는 빼요. 생성 횟수와 리프는 리프 사용 내역 기준이라 삭제한 메시지·리롤까지 들어가요${c.deletedRooms ? ` (삭제한 방 ${c.deletedRooms}개 포함)` : ""}.</div>
+      <div class="actions"><button class="cg">다시 세기</button></div>`;
+    box.querySelector(".cg").onclick = runChar;
+  }
+  async function runChar() {
+    if (charRunning || !currentOc) return;
+    charRunning = true; renderChar();
+    const box = body.querySelector(".charbox");
+    const st = (t) => { const e = body.querySelector(".charbox .cst"); if (e) e.textContent = t; };
+    try {
+      charResult = await computeCharacter(currentOc, st);
+    } catch (e) {
+      charRunning = false;
+      if (box) box.innerHTML = `<div class="err">캐릭터 집계 실패 (${esc(e.message)}). 다시 눌러 주세요.</div><div class="actions"><button class="cg">다시 세기</button></div>`;
+      const b = body.querySelector(".charbox .cg"); if (b) b.onclick = runChar;
+      return;
+    }
+    charRunning = false; renderChar();
   }
 
   // SPA 화면 전환 대응: 채팅방에서만 버튼 표시
