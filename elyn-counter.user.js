@@ -1,12 +1,26 @@
 // ==UserScript==
 // @name         엘린 채팅 계산기
 // @namespace    elyn-chat-counter
-// @version      1.0.0
+// @version      1.0.1
 // @description  엘린 채팅방의 채팅 횟수·크레딧(분기 복사분 제외/포함)과 캐릭터별 전체 채팅 횟수를 계산합니다.
 // @match        https://elyn.ai/*
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
+
+// OrangeMonkey(SaveFrom.net 계열)에서는 실행하지 않음 — Tampermonkey로 설치해야 동작
+if (typeof GM_info !== "undefined" && /orange/i.test(String((GM_info && GM_info.scriptHandler) || ""))) {
+  const warn = () => {
+    if (!document.body || document.getElementById("__mgr_warn")) return;
+    const d = document.createElement("div");
+    d.id = "__mgr_warn";
+    d.textContent = "엘린 채팅 계산기는 OrangeMonkey에서 작동하지 않게 막아 뒀어요. OrangeMonkey를 지우고 Tampermonkey로 설치해 주세요.";
+    d.style.cssText = "position:fixed;right:14px;bottom:130px;z-index:2147483647;max-width:280px;padding:10px 12px;border-radius:10px;background:#7f1d1d;color:#fff;font:13px/1.5 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.3);cursor:pointer";
+    d.onclick = () => d.remove();
+    document.body.appendChild(d);
+  };
+  document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", warn) : warn();
+} else {
 
 (() => {
   if (window.__elynCounter) return;
@@ -267,3 +281,5 @@
     }
   }, 500);
 })();
+
+}
